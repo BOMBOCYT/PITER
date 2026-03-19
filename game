@@ -1,0 +1,445 @@
+import pygame
+import sys
+import random
+import math
+from collections import deque
+
+WIDTH, HEIGHT = 1920,1020
+BG_COLOR = (22,22,26)
+PLAYER_COLOR = (70,190,255)
+ENEMY_COLOR = (220,80,80)
+BULLET_COLOR = (250,230,40)
+EXP_COLOR = (140,200,140)
+
+MAP_WIDTH, MAP_HEIGHT = 4096, 4096
+TILE_SIZE = 64
+CAMERA_MARGIN = 200
+
+PLAYER_SPEED = 250
+PLAYER_MAX_HP = 5
+CONTACT_DMG = 1
+INVULN_TIME = 0.5
+
+BULLET_SPEED = 500
+BULLET_DMG = 1
+FIRE_RATE = 0.4
+
+BULLET_LIFETIME = 1.2
+
+ENEMY_BASE_SPEED = 120
+ENEMY_BASE_HP = 2
+ENEMY_RADIUS = 10
+SPAWN_RATE = 1.0
+SPAWN_ACCEL = 0.995
+
+PICKUP_RADIUS = 120
+XP_BASE_THRESHOLD = 5
+XP_THRESHOLD_CHANGE = 1.3
+
+pygame.init()
+screen = pygame.display.set_mode((WIDTH,HEIGHT))
+pygame.display.set_caption("IKSDE Survivors")
+clock = pygame.time.Clock()
+font = pygame.font.SysFont("consolas", 18)
+
+shake_time = 0
+shake_intensity = 10
+
+camera_x = 0
+camera_y = 0
+
+def clamp(v,a,b):
+    return max(a, min(b,v))
+
+def vec_towards(x1,y1,x2,y2,speed):
+    dx,dy = x2-x1,y2-y1
+    dist = math.hypot(dx,dy)
+    if dist == 0:
+        return 0,0
+    return (dx/dist)*speed, (dy/dist)*speed
+
+def spawn_point(camera_x, camera_y,HEIGHT,WIDTH):
+    camera_x = int(camera_x)
+    camera_y = int(camera_y)
+
+    side = random.choice(["top","bottom","left","right"])
+    if side == "top":
+        x = random.randint(camera_x,camera_x+WIDTH)
+        y = camera_y
+    if side == "bottom":
+        x = random.randint(camera_x,camera_x+WIDTH)
+        y = camera_y+HEIGHT
+    if side == "left":
+        x = camera_x
+        y = random.randint(camera_y,camera_y+HEIGHT)
+    if side == "right":
+        x = camera_x+WIDTH
+        y = random.randint(camera_y,camera_y+HEIGHT)
+
+    x = max(0, min(x, MAP_WIDTH))
+    y = max(0, min(y, MAP_HEIGHT))
+    return x,y
+
+def get_camera_offset():
+    global shake_time
+    if shake_time > 0:
+        shake_time  -= clock.get_time()
+
+        offset_x = random.randint(-shake_intensity, shake_intensity)
+        offset_y = random.randint(-shake_intensity, shake_intensity)
+        return offset_x, offset_y
+    return 0,0
+
+class Player:
+    def __init__(self):
+        self.x, self.y = random.randint(CAMERA_MARGIN, MAP_WIDTH-CAMERA_MARGIN), random.randint(CAMERA_MARGIN, MAP_HEIGHT-CAMERA_MARGIN)
+        self.speed = PLAYER_SPEED
+        self.hp = PLAYER_MAX_HP
+        self.maxhp = PLAYER_MAX_HP
+        self.invuln = 0
+        self.fire_rate = FIRE_RATE
+        self.fire_timer = 0
+        self.dmg = BULLET_DMG
+        self.pickup_radius = PICKUP_RADIUS
+        self.level = 1
+        self.xp = 0
+        self.xp_thresh = XP_BASE_THRESHOLD
+        self.alive = True
+        self.vx = 0
+        self.vy = 0
+
+    def input(self, dt):
+        keys = pygame.key.get_pressed()
+        vx = (keys[pygame.K_d] - keys[pygame.K_a]) * self.speed
+        vy = (keys[pygame.K_s] - keys[pygame.K_w]) * self.speed
+        self.x += vx * dt
+        self.y += vy * dt
+        self.x = clamp(self.x, 0, MAP_WIDTH)
+        self.y = clamp(self.y, 0, MAP_HEIGHT)
+        self.vx = vx
+        self.vy = vy
+
+    def can_fire(self):
+        return self.fire_timer <= 0
+
+    def reset_fire(self):
+        self.fire_timer = self.fire_rate
+
+    def draw(self, surf):
+        pygame.draw.circle(surf, PLAYER_COLOR, (int(self.x - camera_x),int(self.y - camera_y)), 10)
+
+    def update(self,dt):
+        if self.invuln > 0:
+            self.invuln -= dt
+        self.fire_timer -= dt
+
+    def add_xp(self,amount):
+        self.xp += amount
+        if self.xp >= self.xp_thresh:
+            self.xp -= self.xp_thresh
+            self.level += 1
+            self.xp_thresh = int(self.xp_thresh * XP_THRESHOLD_CHANGE)
+            return True
+        return False
+
+    def take_damage(self, dmg):
+        global shake_time
+        if self.invuln > 0:
+            return
+        self.hp -= dmg
+        self.invuln = INVULN_TIME
+        shake_time = 200
+        if self.hp <= 0:
+            self.alive = False
+
+class Enemy:
+    def __init__(self,x,y,speed=ENEMY_BASE_SPEED,hp=ENEMY_BASE_HP):
+        self.x, self.y = x,y
+        self.speed = speed
+        self.hp = hp
+        self.alive = True
+        self.radius = ENEMY_RADIUS
+
+    def update(self,dt,player):
+        vx,vy = vec_towards(self.x,self.y,player.x,player.y,self.speed)
+        self.x += vx*dt
+        self.y += vy*dt
+
+    def draw(self,surf):
+        pygame.draw.circle(surf, ENEMY_COLOR, (int(self.x - camera_x),int(self.y - camera_y)), self.radius)
+
+class Bullet:
+    def __init__(self,x,y,vx,vy,damage=BULLET_DMG,lifetime=BULLET_LIFETIME):
+        self.x, self.y = x,y
+        self.vx,self.vy = vx,vy
+        self.dmg = damage
+        self.life = lifetime
+        self.alive = True
+
+    def update(self,dt):
+        self.life -= dt
+        if self.life <= 0:
+            self.alive = False
+            return
+        self.x += self.vx*dt
+        self.y += self.vy*dt
+        if self.x < -50 or self.x > MAP_WIDTH+50 or self.y < -50 or self.y > MAP_HEIGHT+50:
+            self.alive = False
+
+    def draw(self,surf):
+        pygame.draw.circle(surf, BULLET_COLOR, (int(self.x - camera_x),int(self.y - camera_y)),4)
+
+class Exp:
+    def __init__(self, x, y, xp=1):
+        self.x, self.y = x, y
+        self.xp = xp
+        self.alive = True
+
+    def update(self, dt, player):
+        dx, dy = player.x - self.x, player.y - self.y
+        dist = math.hypot(dx,dy)
+        if dist < player.pickup_radius:
+            vx,vy = vec_towards(self.x,self.y,player.x,player.y,300)
+            self.x += vx * dt
+            self.y += vy * dt
+
+    def draw(self,surf):
+        pygame.draw.circle(surf,EXP_COLOR,(int(self.x - camera_x),int(self.y - camera_y)),5)
+
+def nearest_enemy(enemies,player):
+    best = None
+    bestdist = 1e9
+    for e in enemies:
+        if not e.alive: continue
+        d = math.hypot(e.x-player.x, e.y-player.y)
+        if d < bestdist:
+            bestdist = d
+            best = e
+    return best
+
+def collide_circle(ax,ay,ar,bx,by,br):
+    return math.hypot(ax-bx,ay-by) <= (ar+br)
+
+UPGRADES = [
+    ("Szybsze strzelanie", "fire_rate", 0.85),
+    ("Większe obrażenia", "damage", 1),
+    ("Szybszy ruch", "speed", 20),
+    ("Większy zasięg zbierania", "pickup", 25),
+    ("Więcej życia", "maxhp", 1)]
+
+def apply_upgrade(player, key, value):
+    if key == "fire_rate":
+        player.fire_rate = max(0.0000000001, player.fire_rate * value)
+    elif key == "damage":
+        player.dmg += value
+    elif key == "speed":
+        player.speed += value
+    elif key == "pickup":
+        player.pickup_radius += value
+    elif key == "maxhp":
+        player.maxhp += value
+        player.hp = player.maxhp
+
+def draw_stats_overlay(screen, player, font):
+    overlay = pygame.Surface((220, 110), pygame.SRCALPHA)
+    overlay.fill((0,0,0,140))
+
+    lines = [
+        f"HP: {player.hp}/{player.maxhp}",
+        f"DMG: {player.dmg}",
+        f"Fire rate: {player.fire_rate:.2f}s",
+        f"Speed: {player.speed}",
+        f"Pickup: {player.pickup_radius}",
+        ]
+
+    for i, text in enumerate(lines):
+        txt = font.render(text,True,(255,255,255))
+        overlay.blit(txt,(10, 10 + i * 20))
+
+    screen.blit(overlay, (10,50))
+
+def main():
+    global SPAWN_RATE, camera_x, camera_y
+    player = Player()
+
+    init_camera_x = player.x - WIDTH//2
+    init_camera_y = player.y - HEIGHT//2
+
+    enemies = []
+    bullets = []
+    exp = []
+
+    spawn_timer = SPAWN_RATE
+    level_up_options = []
+    paused_for_level = False
+
+    time_elapsed = 0.0
+
+    while True:
+        dt = clock.tick(60)/1000.0
+        time_elapsed += dt
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+            if event.type == pygame.KEYDOWN and paused_for_level:
+                if event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                    index = {pygame.K_1:0, pygame.K_2:1, pygame.K_3:2}[event.key]
+                    name, key, value = level_up_options[index]
+
+                    apply_upgrade(player, key, value)
+
+                    paused_for_level = False
+                    level_up_options = []
+
+        CAMERA_MARGIN = 200
+
+        shake_x, shake_y = get_camera_offset()
+        camera_x = init_camera_x+shake_x
+        camera_y = init_camera_y+shake_y
+
+        deadzone_left = camera_x + CAMERA_MARGIN
+        deadzone_right = camera_x + WIDTH - CAMERA_MARGIN
+        deadzone_top = camera_y + CAMERA_MARGIN
+        deadzone_bottom = camera_y + HEIGHT - CAMERA_MARGIN
+
+        if player.x < deadzone_left:
+            camera_x -= (deadzone_left - player.x)
+        elif player.x > deadzone_right:
+            camera_x += (player.x - deadzone_right)
+
+        if player.y < deadzone_top:
+            camera_y -= (deadzone_top - player.y)
+        elif player.y > deadzone_bottom:
+            camera_y += (player.y - deadzone_bottom)
+
+        camera_x = max(0, min(camera_x, MAP_WIDTH-WIDTH))
+        camera_y = max(0, min(camera_y, MAP_HEIGHT-HEIGHT))
+
+        if player.alive and not paused_for_level:
+            player.input(dt)
+            player.update(dt)
+
+            if player.can_fire():
+                target = nearest_enemy(enemies, player)
+                if target:
+                    vx, vy = vec_towards(player.x, player.y, target.x, target.y, BULLET_SPEED)
+                else:
+                    vx, vy = vec_towards(player.x, player.y, WIDTH//2, HEIGHT//2, BULLET_SPEED)
+                bullets.append(Bullet(player.x, player.y, vx, vy, player.dmg))
+                player.reset_fire()
+
+            spawn_timer -= dt
+            if spawn_timer <= 0:
+                for _ in range(random.randint(1,2)):
+                    x,y = spawn_point(camera_x, camera_y, HEIGHT, WIDTH)
+                    speed = ENEMY_BASE_SPEED+time_elapsed*2
+                    enemies.append(Enemy(x,y,speed=speed))
+                SPAWN_RATE *= SPAWN_ACCEL
+                spawn_timer = clamp(SPAWN_RATE, 0.25, 2.0)
+
+            for e in enemies:
+                if e.alive:
+                    e.update(dt,player)
+                    if collide_circle(e.x, e.y, 8, player.x, player.y, 10):
+                        player.take_damage(CONTACT_DMG)
+
+            for i in range(len(enemies)):
+                for j in range(i+1, len(enemies)):
+                    e1 = enemies[i]
+                    e2 = enemies[j]
+
+                    if not e1.alive or not e2.alive:
+                        continue
+
+                    dx = e2.x - e1.x
+                    dy = e2.y - e1.y
+                    dist = (dx*dx+dy*dy)**0.5
+                    min_dist = ENEMY_RADIUS*2
+
+                    if dist < min_dist and dist > 0:
+                        overlap = min_dist - dist
+
+                        nx = dx/dist
+                        ny = dy/dist
+
+                        e1.x -= nx*overlap*0.5
+                        e1.y -= ny*overlap*0.5
+                        e2.x += nx*overlap*0.5
+                        e2.y += ny*overlap*0.5
+
+
+
+            for b in bullets:
+                if b.alive:
+                    b.update(dt)
+                    for e in enemies:
+                        if e.alive and collide_circle(b.x, b.y, 4, e.x, e.y, 8):
+                            e.hp -= b.dmg
+                            b.alive = False
+                            if e.hp <= 0:
+                                e.alive = False
+                                exp.append(Exp(e.x,e.y))
+
+            for xp in exp:
+                if xp.alive:
+                    xp.update(dt,player)
+                    if collide_circle(xp.x,xp.y,5,player.x,player.y,10):
+                        xp.alive = False
+                        if player.add_xp(1):#level up
+
+                            paused_for_level = True
+                            level_up_options = random.sample(UPGRADES, 3)
+
+            enemies = [e for e in enemies if e.alive]
+            bullets = [b for b in bullets if b.alive]
+            exp = [xp for xp in exp if xp.alive]
+
+        screen.fill(BG_COLOR)
+
+        color1 = (100,80,100)
+        color2 = (100,70,100)
+
+        for y in range(0, MAP_HEIGHT, TILE_SIZE):
+            for x in range(0, MAP_WIDTH, TILE_SIZE):
+                color = color1 if (x//TILE_SIZE + y//TILE_SIZE) % 2 == 0 else color2
+                pygame.draw.rect(screen, color, (x-camera_x, y-camera_y,TILE_SIZE,TILE_SIZE))
+
+        ui_surf = font.render(f"HP: {player.hp} LVL:{player.level}, XP: {player.xp}/{player.xp_thresh}", True, (220,220,220))
+        screen.blit(ui_surf, (10,10))
+        draw_stats_overlay(screen,player,font)
+
+        if player.alive: player.draw(screen)
+        else:
+            gg = font.render("GAME OVER  -  Esc aby wyjść", True, (255, 120, 120))
+            screen.blit(gg, (WIDTH//2 - gg.get_width()//2, HEIGHT//2 - 90))
+        for e in enemies: e.draw(screen)
+        for b in bullets: b.draw(screen)
+        for xp in exp: xp.draw(screen)
+
+        if paused_for_level:
+            overlay = pygame.Surface((WIDTH,HEIGHT), pygame.SRCALPHA)
+            overlay.fill((10,10,10,190))
+            screen.blit(overlay, (0,0))
+            title = font.render("Level up! wybierz ulepszenie (1/2/3):", True, (255,255,255))
+            screen.blit(title, (WIDTH//2 - title.get_width()//2, HEIGHT//2-100))
+            for i, (name, _, _) in enumerate(level_up_options):
+                txt = font.render(f"{i+1}. {name}", True, (255,255,255))
+                screen.blit(txt, (WIDTH//2 - txt.get_width()//2, HEIGHT//2 - 50 + i*30))
+
+
+        pygame.display.flip()
+
+        keys = pygame.key.get_pressed()
+        if keys[pygame. K_ESCAPE]:
+            pygame.quit()
+            sys.exit()
+
+
+
+if __name__ == "__main__":
+    main()
+
+
+
