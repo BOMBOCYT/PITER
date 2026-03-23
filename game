@@ -2,7 +2,6 @@ import pygame
 import sys
 import random
 import math
-from collections import deque
 
 WIDTH, HEIGHT = 1920,1020
 BG_COLOR = (22,22,26)
@@ -296,24 +295,21 @@ def main():
         CAMERA_MARGIN = 200
 
         shake_x, shake_y = get_camera_offset()
-        camera_x = init_camera_x+shake_x
-        camera_y = init_camera_y+shake_y
 
-        deadzone_left = camera_x + CAMERA_MARGIN
-        deadzone_right = camera_x + WIDTH - CAMERA_MARGIN
-        deadzone_top = camera_y + CAMERA_MARGIN
-        deadzone_bottom = camera_y + HEIGHT - CAMERA_MARGIN
+        if player.x - camera_x > WIDTH / 2 + CAMERA_MARGIN:
+            camera_x += player.x - camera_x - WIDTH / 2 - CAMERA_MARGIN
 
-        if player.x < deadzone_left:
-            camera_x -= (deadzone_left - player.x)
-        elif player.x > deadzone_right:
-            camera_x += (player.x - deadzone_right)
+        if player.x - camera_x < CAMERA_MARGIN:
+            camera_x += player.x - camera_x - CAMERA_MARGIN
 
-        if player.y < deadzone_top:
-            camera_y -= (deadzone_top - player.y)
-        elif player.y > deadzone_bottom:
-            camera_y += (player.y - deadzone_bottom)
+        if player.y - camera_y > HEIGHT / 2 + CAMERA_MARGIN:
+            camera_y += player.y - camera_y - HEIGHT / 2 - CAMERA_MARGIN
 
+        if player.y - camera_y < CAMERA_MARGIN:
+            camera_y += player.y - camera_y - CAMERA_MARGIN
+
+        camera_x += shake_x
+        camera_y += shake_y
         camera_x = max(0, min(camera_x, MAP_WIDTH-WIDTH))
         camera_y = max(0, min(camera_y, MAP_HEIGHT-HEIGHT))
 
